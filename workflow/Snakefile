@@ -1,0 +1,146 @@
+import pandas as pd
+
+configfile: "config/config.yaml"
+
+samples_df = pd.read_csv(config["samples"], sep="\t")
+SAMPLES = samples_df["sample"].tolist()
+
+
+rule all:
+    input:
+        expand("results/qc/fastqc_raw/{sample}_1_fastqc.html", sample=SAMPLES),
+        expand("results/qc/fastp/{sample}.html", sample=SAMPLES),
+        expand("results/host_removed/{sample}.fastq.gz", sample=SAMPLES),
+        expand("results/kraken2/{sample}.report.txt", sample=SAMPLES),
+        expand("results/bracken/{sample}.bracken.tsv", sample=SAMPLES),
+        "results/bracken/combined_abundance.tsv",
+        "results/qc/multiqc_report.html"
+rule fastqc_raw:
+    input:
+        "resources/reads/{sample}_1.fastq.gz"
+    output:
+        html="results/qc/fastqc_raw/{sample}_1_fastqc.html",
+        zip="results/qc/fastqc_raw/{sample}_1_fastqc.zip"
+    log:
+        "logs/fastqc_raw/{sample}.log"
+    conda:
+        "envs/qc.yaml"
+    threads: 2
+    shell:
+        "fastqc {input} -t {threads} -o results/qc/fastqc_raw &> {log}"
+
+
+rule fastp:
+    input:
+        "resources/reads/{sample}_1.fastq.gz"
+    output:
+        trimmed="results/trimmed/{sample}.fastq.gz",
+        html="results/qc/fastp/{sample}.html",
+        json="results/qc/fastp/{sample}.json"
+    log:
+        "logs/fastp/{sample}.log"
+    conda:
+        "envs/trim.yaml"
+    threads: 2
+    shell:
+        "fastp -i {input} -o {output.trimmed} "
+        "-h {output.html} -j {output.json} -w {threads} &> {log}"
+
+
+rule bowtie2_index:
+    input:
+        "resources/host/chr21.fa"
+    output:
+        multiext("resources/host/chr21",
+                 ".1.bt2", ".2.bt2", ".3.bt2", ".4.bt2",
+                 ".rev.1.bt2", ".rev.2.bt2")
+    params:
+        prefix="resources/host/chr21"
+    log:
+        "logs/bowtie2_index.log"
+    conda:
+        "envs/align.yaml"
+    threads: 4
+    shell:
+        "bowtie2-build --threads {threads} {input} {params.prefix} &> {log}"
+
+
+rule bowtie2_host_removal:
+    input:
+        reads="results/trimmed/{sample}.fastq.gz",
+        index=multiext("resources/host/chr21",
+                       ".1.bt2", ".2.bt2", ".3.bt2", ".4.bt2",
+                       ".rev.1.bt2", ".rev.2.bt2")
+    output:
+        "results/host_removed/{sample}.fastq.gz"
+    params:
+        prefix="resources/host/chr21"
+    log:
+        "logs/bowtie2_host_removal/{sample}.log"
+    conda:
+        "envs/align.yaml"
+    threads: 4
+    shell:
+        "bowtie2 -x {params.prefix} -U {input.reads} "
+        "--un-gz {output} -S /dev/null -p {threads} &> {log}"
+
+rule kraken2:
+    input:
+        "results/host_removed/{sample}.fastq.gz"
+    output:
+        report="results/kraken2/{sample}.report.txt",
+        kraken_out="results/kraken2/{sample}.kraken.txt"
+    params:
+        db=config["kraken2_db"]
+    log:
+        "logs/kraken2/{sample}.log"
+    conda:
+        "envs/classify.yaml"
+    threads: 4
+    shell:
+        "kraken2 --db {params.db} --threads {threads} --memory-mapping "
+        "--gzip-compressed --report {output.report} "
+        "--output {output.kraken_out} {input} &> {log}"
+rule bracken:
+    input:
+        "results/kraken2/{sample}.report.txt"
+    output:
+        tsv="results/bracken/{sample}.bracken.tsv",
+        report="results/bracken/{sample}.bracken.report.txt"
+    params:
+        db=config["kraken2_db"],
+        readlen=config["read_length"],
+        level="S"
+    log:
+        "logs/bracken/{sample}.log"
+    conda:
+        "envs/classify.yaml"
+    shell:
+        "bracken -d {params.db} -i {input} -o {output.tsv} "
+        "-w {output.report} -r {params.readlen} -l {params.level} &> {log}"
+rule merge_bracken:
+    input:
+        expand("results/bracken/{sample}.bracken.tsv", sample=SAMPLES)
+    output:
+        "results/bracken/combined_abundance.tsv"
+    params:
+        names=",".join(SAMPLES)
+    log:
+        "logs/merge_bracken.log"
+    conda:
+        "envs/classify.yaml"
+    shell:
+        "combine_bracken_outputs.py --files {input} "
+        "--names {params.names} -o {output} &> {log}"
+rule multiqc:
+    input:
+        expand("results/qc/fastqc_raw/{sample}_1_fastqc.zip", sample=SAMPLES),
+        expand("results/qc/fastp/{sample}.json", sample=SAMPLES)
+    output:
+        "results/qc/multiqc_report.html"
+    log:
+        "logs/multiqc.log"
+    conda:
+        "envs/multiqc.yaml"
+    shell:
+        "multiqc results/qc -o results/qc -n multiqc_report.html --force &> {log}"

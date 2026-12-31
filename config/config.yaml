@@ -1,0 +1,6 @@
+samples: config/samples.tsv
+reads_dir: resources/reads
+threads: 4
+kraken2_db: resources/kraken2_db
+read_length: 150
+kraken2_db_version: "Standard-8, 2026-10-22"

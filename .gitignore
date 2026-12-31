@@ -1,0 +1,10 @@
+# Generated outputs
+.snakemake/
+results/
+logs/
+
+# Downloaded references and databases (7.5 GB)
+resources/
+
+# OS
+.DS_Store
